@@ -1,0 +1,9 @@
+pdb_id,protein,organism,residues,conformers,released,note
+21EQ,Lystar5,Asterias rubens (starfish),91,20,2026-11-25,secreted peptide
+34GM,VdAve1,Verticillium dahliae (fungus),116,20,2026-12-09,plant immunity effector
+37EI,Selenoprotein F,Homo sapiens,52,20,2026-10-28,thioredoxin-like domain
+7ELK,Terfa,Danio rerio (zebrafish),63,20,2022-04-13,telomere repeat factor domain
+7LDF,designed thioredoxin fold,synthetic construct,71,20,2022-07-13,de novo design
+7OMK,NEIL3 Zf-GRF domain,Mus musculus,93,35,2022-06-01,zinc-finger GRF domain
+7QA5,MgtC C-terminal domain,Pseudomonas aeruginosa,97,20,2022-05-04,93 of 97 residues modeled
+7QAB,Pvfp-5beta,Perna viridis (green mussel),83,20,2022-08-03,adhesive foot protein

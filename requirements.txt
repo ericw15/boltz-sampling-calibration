@@ -1,0 +1,6 @@
+# Analysis only: parse structures, compute metrics, draw figures.
+# Everything here runs on a laptop with no GPU.
+numpy>=1.24
+pandas>=2.0
+matplotlib>=3.7
+gemmi>=0.6

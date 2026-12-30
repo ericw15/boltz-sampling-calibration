@@ -1,0 +1,363 @@
+\documentclass{article}
+
+% Language setting
+% Replace `english' with e.g. `spanish' to change the document language
+\usepackage[english]{babel}
+% Set page size and margins
+% Replace `letterpaper' with `a4paper' for UK/EU standard size
+\usepackage[letterpaper,top=2cm,bottom=2cm,left=3cm,right=3cm,marginparwidth=1.75cm]{geometry}
+
+% Useful packages
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{comment}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true, allcolors=blue]{hyperref}
+
+\title{Understanding Sampling Steps, pLDDT, and Structure Variance with Boltz-1 on Unseen Proteins}
+\author{Eric Wolos}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Boltz-1, released in 2024, is the precursor to a currently leading 3D protein folding prediction model. The predictions it produces are determined by sampling hyperparameters and the interpretation of such predictions may depend on prediction scores like pLDDT. Understanding how such characteristics are related to accuracy and sampling diversity can lead to better model downstream usage. At the same time, studying these effects in the context of model generalization is most useful when done with novel 3D structures the model has not been trained on. This work seeks to study the relationship between sampling steps, pLDDT, and structure variance on a set of hand-curated proteins and their conformers, whose structure was released after the Boltz-1 model was trained.
+\end{abstract}
+
+\section{Introduction}
+
+Boltz-1 \cite{wohlwend2024boltz1} is the first model in the Boltz series, although its better known and more performant successor Boltz-2 \cite{passaro2025boltz2} is more popular. Its authors accredit the model with innovations in model architecture, speed optimization, and data processing and compared its performance to the at-the-time SOTA AlphaFold3 \cite{abramson2024alphafold3} in 3D structure prediction of biomolecular complexes. This model primarily emerged from MIT and MIT Computer Science and Artificial Intelligence Laboratory (CSAIL). Their model is also released under open weights and code under a permissive license, as previous ones were not.
+
+Similar to the AlphaFold models, Boltz-1 may ingest proteins via their amino acid sequence, ligands represented by their SMILES strings, or nucleic acids represented by their genomic sequence. Also similar to AlphaFold, the input is incorporated with multiple sequence alignment (MSA) and predicted molecular conformations. However, major differences exist between AlphaFold model architectures, such as:
+
+\begin{enumerate}
+    \item \label{conf}The confidence model has a more sophisticated architecture and is fed features coming from the denoising model through recursive updates.
+    \item MSA module operations are reordered.
+    \item Diffusion Transformer layers are reordered.
+    \item Rigid structure alignment is performed with the Kabsch algorithm after every step during the inference procedure \cite{kabsch1976}.
+\end{enumerate}
+
+This work is partly motivated by understanding the behavior of item \ref{conf}, although we do not directly include a comparison to AlphaFold. Our guiding research questions are:
+
+\begin{itemize}
+    \item How does the number of sampling steps affect RMSD on a particular set of proteins?
+    \item How is pLDDT correlated with LDDT on a particular set of proteins?
+    \item What is the relationship between pLDDT and variance across samples when the model is sampled numerous times?
+
+\end{itemize}
+
+\section{Methods}
+
+All experiments are performed on the HUIT OOD Academic HPC cluster. We limit our model to Boltz-1 for the sake of selecting data easier, faster computation, and smaller model size.
+
+\subsection{Data}
+Proteins are selected by hand from RCSB \cite{berman2000pdb}, using the following filters:
+
+\begin{enumerate}
+    \item Release Date $>$ 2022-01-01 (3 months after claimed training cutoff)
+    \item Polymer Entity Sequence Length, 50 to 120
+    \item Experimental Method: Solution NMR
+    \item Number of Distinct Protein Entities = 1
+\end{enumerate}
+
+Every protein also has at least 20 conformers, although this was not filtered exclusively. Several proteins were rejected after selection because their MSA retrieval was dysfunctional or it was likely that an obvious homolog could have been within the Boltz-1 training set.
+
+We use default MSAs from the ColabFold server \cite{mirdita2022colabfold}.
+
+\subsection{Experiments}
+
+To properly understand the relationship between parameters and downstream effects like accuracy and calibration, we sweep over a grid of sampling step values. The \textit{sampling\_steps} parameter determines the number of steps in the noising / denoising diffusion process. We then observe, over a select number of model independent inferences, how our predictions compare to the ground truth structures in both accuracy and confidence. We also measure how much a model's pLDDT scores correspond to actual variance in its prediction. These seek to answer some of our earlier research questions. 
+
+To perform this sweep, we generate 5 independent samples with:
+
+$ \textit{sampling\_steps} \in \{10,25,50,100,200,500\} $. We also configure the model to use the default 3 recycling steps.
+
+
+\subsection{Metrics}
+\label{sec:metrics}
+
+\subsubsection{Notation}
+
+A prediction is indexed by target $t$, number of reverse-diffusion steps
+$s \in \mathcal{S}$, and sample $n \in \{1,\dots,N\}$ drawn at that step count.
+Residues are indexed by $i,j \in \{1,\dots,L\}$ against the deposited SEQRES
+sequence, so that predicted and experimental arrays share an index even where a
+residue is present in the sequence but absent from the coordinates. The
+experimental NMR ensemble contributes conformers $m \in \{1,\dots,M\}$.
+
+Two atoms per residue are used, following the convention of the confidence head
+being evaluated. The \emph{center} atom $c_i$ is C$\alpha$. The
+\emph{representative} atom $r_i$ is C$\beta$, except for glycine where it is C$\alpha$. Predicted positions are written $\hat{c}_i, \hat{r}_i$ and experimental positions in conformer $m$ as $c_i^{(m)}, r_i^{(m)}$.
+
+Let $\rho \in \{0,1\}^{L}$ be the \emph{resolved mask}, with $\rho_i = 1$ when residue $i$ is modeled in every conformer of the ensemble. The same mask is applied at every value of $s$, so that normalization is identical across the points of a sweep.
+
+\subsubsection{Local distance difference test}
+
+The local distance difference test (lDDT) \cite{mariani2013lddt} compares interatomic distances rather than superposed coordinates, and is therefore invariant to rigid motion and insensitive to the relative placement of otherwise well-formed domains. Define
+
+\begin{equation}
+  d^{\mathrm{exp}}_{ij}(m) = \bigl\lVert r_i^{(m)} - c_j^{(m)} \bigr\rVert,
+  \qquad
+  d^{\mathrm{pred}}_{ij} = \bigl\lVert \hat{r}_i - \hat{c}_j \bigr\rVert .
+\end{equation}
+
+For residue $i$ the set of contributing partners is those residues within an inclusion radius $R_0 = 15\,\text{\AA}$ \emph{in the experimental structure},
+
+\begin{equation}
+  \mathcal{R}_i(m) = \bigl\{\, j \;:\; j \neq i,\;
+  \rho_i = \rho_j = 1,\;
+  d^{\mathrm{exp}}_{ij}(m) < R_0 \,\bigr\},
+\end{equation}
+
+and the per-residue score is the mean, over four tolerance thresholds $\tau \in \mathcal{T} = \{0.5, 1, 2, 4\}\,\text{\AA}$, of the fraction of those distances reproduced to within $\tau$:
+
+\begin{equation}
+  \mathrm{lDDT}_i(m) =
+  \frac{1}{\lvert \mathcal{R}_i(m) \rvert}
+  \sum_{j \in \mathcal{R}_i(m)}
+  \frac{1}{\lvert \mathcal{T} \rvert}
+  \sum_{\tau \in \mathcal{T}}
+  \mathbf{1}\!\left[\,
+  \bigl\lvert d^{\mathrm{exp}}_{ij}(m) - d^{\mathrm{pred}}_{ij} \bigr\rvert
+  < \tau \,\right].
+  \label{eq:lddt}
+\end{equation}
+
+Equation~\eqref{eq:lddt} follows the definition Boltz-1 uses internally when
+supervising its confidence head, including C$\beta$ as the row atom and
+C$\alpha$ as the column atom. pLDDT is an estimate of this score, so the two
+are measured on the same scale.
+
+\subsubsection{Selection of a reference conformer}
+
+An NMR ensemble is a set of models each consistent with the restraint data, and
+a prediction should not be penalized for matching one member rather than
+another. For each sample a single conformer is therefore selected by its mean
+score,
+
+\begin{equation}
+  m^\star(n) = \operatorname*{arg\,max}_{m}
+  \;\frac{\sum_i \rho_i \, \mathrm{lDDT}_i(m)}{\sum_i \rho_i},
+\end{equation}
+
+and the per-residue profile $\mathrm{lDDT}_i\bigl(m^\star(n)\bigr)$ is retained.
+The conformer is chosen once per sample rather than independently per residue:
+a per-residue maximum over the ensemble would inflate the score and would no
+longer correspond to agreement with any single experimental model.
+
+\subsubsection{Root-mean-square deviation}
+
+Where a global measure is required, coordinates are superposed by the Kabsch algorithm \cite{kabsch1976} over the resolved residues. For two coordinate sets $P, Q \in \mathbb{R}^{K \times 3}$ with centroids $\bar{p}, \bar{q}$, let $H = (P - \bar{p})^{\!\top}(Q - \bar{q})$ with singular value decomposition $H = U \Sigma V^{\!\top}$. The optimal rotation is
+
+\begin{equation}
+  R = V \operatorname{diag}\!\bigl(1, 1, \operatorname{sign}\det(V U^{\!\top})\bigr) U^{\!\top},
+\end{equation}
+
+where the sign correction prevents an improper rotation (a reflection), and
+
+\begin{equation}
+  \mathrm{RMSD}(P,Q) =
+  \sqrt{\frac{1}{K}\sum_{k=1}^{K}
+  \bigl\lVert R\,(p_k - \bar{p}) + \bar{q} - q_k \bigr\rVert^2 }.
+\end{equation}
+
+\subsubsection{Spread across samples}
+
+Because the reverse diffusion process is stochastic, repeated sampling from a
+fixed input yields a distribution of structures. The $N$ samples at a given
+step count are superposed onto the first, and the
+per-residue spread is the root-mean-square fluctuation about their mean,
+
+\begin{equation}
+  \sigma_i = \sqrt{\frac{1}{N}\sum_{n=1}^{N}
+  \bigl\lVert \hat{c}_i^{(n)} - \bar{c}_i \bigr\rVert^2},
+  \qquad
+  \bar{c}_i = \frac{1}{N}\sum_{n=1}^{N} \hat{c}_i^{(n)} .
+\end{equation}
+
+$\sigma_i$ is thefore a measure of reproducibility.
+
+\subsubsection{Calibration}
+
+pLDDT is the model's estimate of its own lDDT. The signed bias
+
+\begin{equation}
+  b = \frac{1}{N \sum_i \rho_i}
+  \sum_{n=1}^{N} \sum_{i : \rho_i = 1}
+  \bigl( \mathrm{pLDDT}_i^{(n)} - \mathrm{lDDT}_i^{(n)} \bigr)
+\end{equation}
+
+is positive when the model claims more accuracy than it delivers, and zero under
+perfect calibration. The Pearson correlation $r$ between the same paired values
+measures instead whether residues are \emph{ranked} correctly, independently of
+any constant offset. In general, it is possible for a model to attain high $r$ and large $b$ simultaneously.
+
+Both statistics are computed within each (target, step count) pair.
+
+
+\section{Results}
+
+\subsection{Effect of sampling steps}
+
+The model exhibits obvious improvements between 10 and 25 sampling steps on lDDT. Notably, at 10 sample steps samples that are drawn from the
+same input differ from one another by 15 to 17~\AA{} CA-RMSD
+(Figure~\ref{fig:rmsd-samples}), the scale expected of two unrelated structures of this size. lDDT against experiment is near 0.25 for every target, which indicates a poor prediction.
+
+These issues seem to resolve and plateau past 25 samples steps (Figure~\ref{fig:rmsd-exp}). The exception is 7ELK, which holds a between-sample spread of 4 to 6~\AA{} at every step count above ten and has the worst accuracy in the set.
+
+No accuracy measurement improves meaningfully between 25 and 500 steps. The model default of 200 costs eight times as much sampling as 25 and returns no measurable accuracy advantage.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../figures/ca_rmsd_between_samples.png}
+\caption{Mean pairwise CA-RMSD among five samples drawn at each step count.}
+\label{fig:rmsd-samples}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../figures/ca_rmsd_to_experiment.png}
+\caption{CA-RMSD to the best-matching experimental conformer. The shaded band
+is the standard deviation across samples.}
+\label{fig:rmsd-exp}
+\end{figure}
+
+\subsection{Calibration}
+
+pLDDT, however, does not plateau in a similar way. Typical behavior has the model predictions track lDDT up to 25 steps, hold through 200, then fall at 500 in most proteins (Figure~\ref{fig:acc-conf}).
+
+Every target is overconfident at ten steps, by $+0.18$ to $+0.28$ (Figure~\ref{fig:gap}). By 500 steps four targets have crossed into underconfidence, 37EI by $-0.28$. The gap closes through a decline in pLDDT rather than any gain in lDDT, so the better calibration at high step counts reflects a drop in stated confidence alone.
+
+Per-residue correlation is moderate and varies widely by target. At 200 steps $r$ runs from 0.25 for 7QAB to 0.87 for 37EI (Figure~\ref{fig:calibration}). In general, more sampling does not improve this correlation. Five of eight targets reach their highest
+$r$ at ten steps, where both quantities span a wide range and correlation is easy to attain. As sampling increases the range of pLDDT narrows and the spread of $r$ across targets widens, from 0.58--0.78 at ten steps to 0.25--0.87 at 200 (Figure~\ref{fig:heatmap}). The lack of trend is unintuitive and suggests that blindly increasing sampling steps is not always a guarantee of improvement in pLDDT calibration.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../figures/accuracy_and_confidence.png}
+\caption{lDDT to experiment and mean pLDDT against step count. Both quantities are on the lDDT scale, so the vertical gap between the lines is the calibration gap of Figure~\ref{fig:gap}.}
+\label{fig:acc-conf}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../figures/calibration_gap.png}
+\caption{Signed bias $b = \mathrm{pLDDT} - \mathrm{lDDT}$. Positive values
+indicate overconfidence.}
+\label{fig:gap}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../figures/calibration_per_residue.png}
+\caption{Per-residue pLDDT against per-residue lDDT at 200 sampling steps. The dashed line is perfect calibration.}
+\label{fig:calibration}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.72\textwidth]{../figures/correlation_heatmap.png}
+\caption{Pearson $r$ between per-residue pLDDT and lDDT, computed within each target and step count.}
+\label{fig:heatmap}
+\end{figure}
+
+\subsection{Sample variance}
+
+The relationship between pLDDT and the model's disagreement with itself is relatively consistent in this small dataset. Per-residue spread across five samples falls with mean pLDDT in all eight targets, from roughly 10~\AA{} near pLDDT 0.5 to under 0.2~\AA{} above 0.9 (Figure~\ref{fig:spread}). Therefore, we see evidence that pLDDT predicts where the model will disagree with itself on multiple samples.
+
+\subsection{Prediction Visualization}
+
+Figure~\ref{fig:overlay} overlays one sample per target on its best-matching conformer. The predicted and experimental traces loosely share the same overall fold in every panel, including the two targets with the lowest lDDT. In general, it appears that the regions scoring poorly are concentrated at termini and in loops.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../figures/self_consistency.png}
+\caption{Per-residue root-mean-square fluctuation across five samples at 200 steps, against mean pLDDT for the same residue.}
+\label{fig:spread}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../figures/backbone_overlays.png}
+\caption{Predicted backbone colored by per-residue lDDT, superposed on the best-matching experimental conformer in gray. Sample 0 at 200 sampling steps.}
+\label{fig:overlay}
+\end{figure}
+
+\section{Limitations}
+
+The small dataset size is a very major limitation of this work. This small subset of proteins is not representative of the vastly different and diverse set of problems a user may be interested in. Also, since Boltz-2 had demonstrated more advanced capability, the findings here have yet to contribute to some key takeaways related to models actually in modern use. A direct comparison with AlphaFold would also help make distinct what Boltz's additions contribute, which this work alone cannot do. Finally, generating only 5 diffusion samples may not be sufficient to identify broader patterns in diffusion behavior.
+
+\section{Conclusion}
+
+We present Boltz-1 with a select number of  unseen structure prediction problems and study the characteristics of its inference. We find that adding additional sampling steps generates diminishing returns on accuracy and changes the nature of model confidence. We also see that a model's pLDDT score may be an indicator of the variance of the population of its samples. Finally, we note that there is no consistent improvement between adding additional sampling steps and a well-calibrated confidence around pLDDT.
+
+\section{AI Usage}
+I used the Claude AI assistant in chat to refine my code (especially plots) and help produce some of the writing/metrics content. It also helped me define some of the math for the metrics. Nearly all AI writing has been modified in some form and I only used it on incremental pieces of the project at a time. The experimental setup and research directions were my own.
+
+\bibliographystyle{plainnat}
+\bibliography{sample}
+
+% Appendix: target set.
+% Requires: \usepackage{amsmath, booktabs}
+% Include with \input{appendix_targets} after \appendix.
+
+\begin{comment}
+\appendix
+\section{Target set}
+\label{sec:targets}
+
+As a fun addition, I had Claude write some details about the proteins in addition to this informative table.
+
+All eight references are solution NMR structures of a single protein chain with
+no non-polymer entities, released after the 2021-09-30 PDB cutoff used to train
+Boltz-1. Table~\ref{tab:targets} gives the numeric properties and the notes
+below give the function of each protein and any feature relevant to
+interpreting its score.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{llrrrl}
+\toprule
+PDB & Protein & Residues & Modeled & Conformers & Released \\
+\midrule
+21EQ & Lystar5                       &  91 &  91 & 20 & 2026-11-25 \\
+34GM & VdAve1                        & 116 & 116 & 20 & 2026-12-09 \\
+37EI & Selenoprotein F               &  52 &  52 & 20 & 2026-10-28 \\
+7ELK & Terfa                         &  63 &  63 & 20 & 2022-04-13 \\
+7LDF & Designed thioredoxin fold     &  71 &  71 & 20 & 2022-07-13 \\
+7OMK & NEIL3 Zf-GRF domains          &  93 &  93 & 35 & 2022-06-01 \\
+7QA5 & MgtC C-terminal domain        &  97 &  93 & 20 & 2022-05-04 \\
+7QAB & Pvfp-5$\beta$                 &  83 &  83 & 20 & 2022-08-03 \\
+\bottomrule
+\end{tabular}
+\caption{Target set. \textit{Residues} counts the deposited polymer sequence and
+\textit{Modeled} counts the residues present in the coordinates of every conformer.}
+\label{tab:targets}
+\end{table}
+
+\paragraph{21EQ, Lystar5 (\textit{Asterias rubens}).} A starfish protein built
+on the three-finger fold, the architecture shared by snake venom toxins and the
+Ly-6/uPAR receptor domains. The sequence has no close relative
+in the pre-cutoff PDB while the fold is well represented.
+
+\paragraph{34GM, VdAve1 (\textit{Verticillium dahliae}).} An effector secreted by a fungal plant pathogen, reported to kill bacteria by binding lipoteichoic acid and disrupting their membranes. Released five years after the training cutoff, the most recent entry in the set and the longest target.
+
+\paragraph{37EI, Selenoprotein F (\textit{Homo sapiens}).} The cysteine-rich domain of a protein resident in the endoplasmic reticulum that participates in the folding of other proteins. The smallest
+target and has constrained fold from disulfide pairing.
+
+\paragraph{7ELK, Terfa (\textit{Danio rerio}).} A DNA-binding domain from a zebrafish telomere-associated protein. 
+
+\paragraph{7LDF, designed minimal thioredoxin fold (synthetic construct).}
+Designed de novo rather than taken from an organism, so it has no natural homologs and its MSA is close to empty. 
+
+\paragraph{7OMK, NEIL3 Zf-GRF domains (\textit{Mus musculus}).} Two tandem zinc-finger domains that bind single-stranded DNA at a stalled replication fork during interstrand crosslink repair. The richest ensemble in the set at 35
+conformers \cite{huskova2022neil3}.
+
+\paragraph{7QA5, MgtC C-terminal domain (\textit{Pseudomonas aeruginosa}).}
+MgtC proteins support bacterial persistence inside host cells under magnesium limitation, though the PDB classifies this domain as of unknown function. 
+
+\paragraph{7QAB, Pvfp-5$\beta$ (\textit{Perna viridis}).} One of three byssal plaque proteins by which the Asian green mussel adheres to wet surfaces, and the component that initiates contact with the substrate. The fold is stabilized by two EGF motifs and the native protein is heavily modified to DOPA (for sticking), which the recombinant construct used here does not carry \cite{morando2022pvfp5b}.
+\end{comment}
+\end{document}
